@@ -78,14 +78,19 @@ class Agent:
     """
     isCaculate = False
     fullHealthHeuristicTable = None
+    fullHealthHeuristicTableWithKey = None
+    core_positions = []
     path = []
     stepCount = 0
     topScore = float('-inf')
     width = 0
     height = 0
     num_cores = 0
+    total_num_steps = 0
     level = None
     state = None
+    x_exit = 0
+    y_exit = 0
     
     def buildHeuristicCore(self, numCore, x, y):
         self.fullHealthHeuristicTable[0][numCore][y][x] = 0
@@ -123,8 +128,8 @@ class Agent:
                 if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     new_value += 5
 
-                if self.fullHealthHeuristicTable[ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[ny][nx]:
-                    self.fullHealthHeuristicTable[ny][nx] = new_value
+                if self.fullHealthHeuristicTable[0][numCore][ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[0][numCore][ny][nx]:
+                    self.fullHealthHeuristicTable[0][numCore][ny][nx] = new_value
                     heapq.heappush(pq, (-new_value, (nx, ny)))
 
     def buildHeuristic(self):
@@ -138,58 +143,24 @@ class Agent:
                                             ]
                                             for _ in range(2)
                                         ]
-        exit_id, exit_obj = next(iter(self.state.exit.items()))
-        exit_pos = self.state.position[exit_id]
-        x_exit, y_exit = exit_pos.x, exit_pos.y
-        self.fullHealthHeuristicTable[y_exit][x_exit] = 0
 
-        queue = deque()
-        queue.append((x_exit, y_exit))
+        self.buildHeuristicCore(0, self.x_exit, self.y_exit)
 
-        while queue:
-            x, y = queue.popleft()
+        count = 1
+        for core_pos in self.core_positions:
+            x_core, y_core = core_pos
+            self.buildHeuristicCore(count, x_core, y_core)
+            count += 1
 
-            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-                nx, ny = x + dx, y + dy
-
-                if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
-                    continue
-
-                if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    continue
-                
-                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    continue
-
-                new_value = self.fullHealthHeuristicTable[y][x] - 3
-
-                if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    new_value += 2
-
-                if self.fullHealthHeuristicTable[ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[ny][nx]:
-                    self.fullHealthHeuristicTable[ny][nx] = new_value
-                    queue.append((nx, ny))
-
-    def stepenvironment(self) -> Action:
-        if not self.isCaculate:
-            self.buildHeuristic()
-            self.isCaculate = True
-        else:
-            if len(self.path) > 0:
-                return self.path.pop(0)
-            else:
-                return random.choice(list(Action))
-
-        print("Heuristic Table:")
-        for row in self.heuristicTable:
-            print(row)
-
-        agent_id = next(iter(self.state.agent.keys()))
+    def stepCore(self, numCore, x, y, agent_id, state):
+        path_To_Core = []
+        topScore = float('-inf')
+        new_state = None
 
         visited = [[float('-inf') for _ in range(self.level.width)] for _ in range(self.level.height)]
         pq = []
         # (score, tie_breaker, state, path, num_steps)
-        heapq.heappush(pq, (0, random.random(), self.state, [], 0))
+        heapq.heappush(pq, (0, random.random(), state, [], 0))
 
         while pq:
             current_score, _, current_state, current_path, num_steps = heapq.heappop(pq)
@@ -198,15 +169,18 @@ class Agent:
             x_current = current_agent_pos.x
             y_current = current_agent_pos.y
 
-            if num_steps > 50:
+            if self.total_num_steps + num_steps > 50:
                 continue
 
-            if current_state.win:
-                if current_score > self.topScore:
-                    self.path = current_path
-                    self.topScore = current_score
+            #Check if reach core
+            if x_current == x and y_current == y:
+                if current_score > topScore:
+                    path_To_Core = current_path
+                    topScore = current_score
+                    new_state = current_state
                 continue
 
+            #Check if have gone with better score
             if visited[y_current][x_current] >= current_score:
                 continue
 
@@ -222,7 +196,7 @@ class Agent:
                 if not (0 <= x_next < self.level.width and 0 <= y_next < self.level.height):
                     continue
 
-                heuristic_value = self.heuristicTable[y_next][x_next]
+                heuristic_value = self.fullHealthHeuristicTable[0][numCore][y_next][x_next]
                 if heuristic_value == float('-inf'):
                     continue
 
@@ -230,6 +204,69 @@ class Agent:
                 new_path = current_path + [action]
 
                 heapq.heappush(pq, (-new_score, random.random(), next_state, new_path, num_steps + 1))
+        
+        self.total_num_steps += len(path_To_Core)
+        self.path.extend(path_To_Core)
+        if numCore != 0:
+            self.path.append(Action.PICK_UP)
+        return new_state
+
+    #Give the next action based on the heuristic table
+    def stepenvironment(self, level) -> Action:
+        if not self.isCaculate:
+            self.level = level
+            self.state = to_state(level)
+            self. width = level.width
+            self.height = level.height
+            self.core_positions = []
+            for y in range(level.height):
+                for x in range(level.width):
+                    objs = level.objects_at((x, y))
+                    for o in objs:
+                        if o.appearance.name.value == "core":
+                            self.core_positions.append((x, y))
+            self.num_cores = len(self.core_positions)
+            exit_id, exit_obj = next(iter(self.state.exit.items()))
+            exit_pos = self.state.position[exit_id]
+            self.x_exit, self.y_exit = exit_pos.x, exit_pos.y
+            print(self.core_positions)
+            self.buildHeuristic()
+            self.isCaculate = True
+        else:
+            if len(self.path) > 0:
+                return self.path.pop(0)
+            else:
+                return random.choice(list(Action))
+
+        print("Heuristic Table:")
+        for row in self.fullHealthHeuristicTable[0][0]:
+            print(row)
+
+        agent_id = next(iter(self.state.agent.keys()))
+
+        visited_core = [False for _ in range(self.num_cores)]
+        for i in range(self.num_cores):
+            coreToGo = (0, 0)
+            num_Core_To_Go = -1
+            maxHeu = float('-inf')
+
+            current_agent_pos = self.state.position[agent_id]
+            x_current = current_agent_pos.x
+            y_current = current_agent_pos.y
+
+            for j in range(self.num_cores):
+                if visited_core[j]:
+                    continue
+
+                if (maxHeu == float('-inf') or self.fullHealthHeuristicTable[0][j+1][y_current][x_current] >= maxHeu):
+                    maxHeu = self.fullHealthHeuristicTable[0][j+1][y_current][x_current]
+                    coreToGo = self.core_positions[j]
+                    num_Core_To_Go = j + 1
+
+            visited_core[num_Core_To_Go - 1] = True
+            self.state = self.stepCore(num_Core_To_Go, coreToGo[0], coreToGo[1], agent_id, self.state)
+
+        last_State = self.stepCore(0, self.x_exit, self.y_exit, agent_id, self.state)
 
         print("Chosen Path:", self.path)
         return self.path.pop(0)
@@ -266,12 +303,7 @@ class Agent:
             prefer a safe fallback (often Action.WAIT) while you recover.
         """
         if (state.__class__ == Level):
-            self.level = state
-            self.state = to_state(state)
-            self. width = state.width
-            self.height = state.height
-            self.num_cores = len(self.state.core) + 1
-            return self.stepenvironment()
+            return self.stepenvironment(state)
         else:
             print("Observation")
             return random.choice(list(Action))
