@@ -1,0 +1,277 @@
+ASSET_ROOT = "data/assets/"
+
+# Unified imports for Grid Universe tutorial (run this cell first)
+from typing import List, Tuple
+
+# Core API
+from grid_universe.levels.grid import Level
+from grid_universe.state import State
+from grid_universe.levels.convert import to_state, from_state
+from grid_universe.actions import Action
+from grid_universe.step import step
+
+# Factories
+from grid_universe.levels.factories import (
+    create_floor, create_agent, create_box, create_coin, create_exit, create_wall,
+    create_key, create_door, create_portal, create_core, create_hazard, create_monster,
+    create_phasing_effect, create_speed_effect, create_immunity_effect,
+)
+
+# Movement and objectives
+from grid_universe.moves import default_move_fn
+from grid_universe.objectives import (
+    exit_objective_fn, default_objective_fn, all_pushable_at_exit_objective_fn, all_unlocked_objective_fn,
+)
+
+# Components and enums
+from grid_universe.components.properties import Moving
+from grid_universe.components.properties.moving import MovingAxis
+from grid_universe.components.properties.appearance import AppearanceName
+from grid_universe.components.properties.pathfinding import PathfindingType
+
+# Rendering and display
+from grid_universe.renderer.texture import TextureRenderer
+from IPython.display import display
+
+# Default renderer used throughout the notebook unless overridden in a cell
+renderer = TextureRenderer(resolution=240, asset_root=ASSET_ROOT)
+renderer_large = TextureRenderer(resolution=480, asset_root=ASSET_ROOT)
+from grid_universe.gym_env import Observation, Action
+from grid_universe.actions import Action
+from grid_universe.levels.grid import Level
+from grid_universe.state import State
+from collections import deque
+
+import heapq
+import random
+
+
+class Agent:
+    """Grid Universe agent template.
+
+    This class is the single public interface that Coursemology will import and
+    interact with when evaluating your submission. You should extend the
+    internals (add helper classes / functions in other files if you wish) but
+    MUST preserve:
+
+    1. The class name: Agent
+    2. The public method: step(self, state: Level | Observation) -> Action
+
+    High‑level lifecycle per environment tick:
+        state  --->  step(...)  --->  Action
+
+    The "state" object type depends on the task:
+    - Task 1 & 2: a fully structured Level instance.
+    - Task 3 & 4: a Observation dictionary whose primary observation is an RGBA image
+      plus limited structured metadata in the 'info' sub‑dict. In this case you
+      typically perform perception to build (or approximate) an internal
+      structured representation before planning.
+
+    Performance constraints:
+    - Keep per‑step latency small (single CPU, ~1GB RAM). Avoid O(W*H) scans of
+      the full grid every step.
+    - Determinism helps reproducibility; seed your own RNG if you add any
+      stochastic components.
+
+    You may add __init__ parameters (with defaults) if needed for your own
+    development, but the grader will instantiate Agent() with no arguments.
+    """
+    isCaculate = False
+    fullHealthHeuristicTable = None
+    path = []
+    stepCount = 0
+    topScore = float('-inf')
+    width = 0
+    height = 0
+    num_cores = 0
+    level = None
+    state = None
+    
+    def buildHeuristicCore(self, numCore, x, y):
+        self.fullHealthHeuristicTable[0][numCore][y][x] = 0
+
+        pq = []
+        heapq.heappush(pq, (0, (x, y)))
+
+        while pq:
+            current_value, (x, y) = heapq.heappop(pq)
+            current_value = -current_value
+
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nx, ny = x + dx, y + dy
+
+                if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                    continue
+
+                if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    continue
+                
+                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    continue
+
+                new_value = self.fullHealthHeuristicTable[0][numCore][y][x] - 3
+
+                if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 2
+                
+                if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if self.fullHealthHeuristicTable[ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[ny][nx]:
+                    self.fullHealthHeuristicTable[ny][nx] = new_value
+                    heapq.heappush(pq, (-new_value, (nx, ny)))
+
+    def buildHeuristic(self):
+        self.fullHealthHeuristicTable = [
+                                            [
+                                                [
+                                                    [float('-inf') for _ in range(self.width)]
+                                                    for _ in range(self.height)
+                                                ]
+                                                for _ in range(self.num_cores + 1)
+                                            ]
+                                            for _ in range(2)
+                                        ]
+        exit_id, exit_obj = next(iter(self.state.exit.items()))
+        exit_pos = self.state.position[exit_id]
+        x_exit, y_exit = exit_pos.x, exit_pos.y
+        self.fullHealthHeuristicTable[y_exit][x_exit] = 0
+
+        queue = deque()
+        queue.append((x_exit, y_exit))
+
+        while queue:
+            x, y = queue.popleft()
+
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nx, ny = x + dx, y + dy
+
+                if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                    continue
+
+                if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    continue
+                
+                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    continue
+
+                new_value = self.fullHealthHeuristicTable[y][x] - 3
+
+                if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 2
+
+                if self.fullHealthHeuristicTable[ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[ny][nx]:
+                    self.fullHealthHeuristicTable[ny][nx] = new_value
+                    queue.append((nx, ny))
+
+    def stepenvironment(self) -> Action:
+        if not self.isCaculate:
+            self.buildHeuristic()
+            self.isCaculate = True
+        else:
+            if len(self.path) > 0:
+                return self.path.pop(0)
+            else:
+                return random.choice(list(Action))
+
+        print("Heuristic Table:")
+        for row in self.heuristicTable:
+            print(row)
+
+        agent_id = next(iter(self.state.agent.keys()))
+
+        visited = [[float('-inf') for _ in range(self.level.width)] for _ in range(self.level.height)]
+        pq = []
+        # (score, tie_breaker, state, path, num_steps)
+        heapq.heappush(pq, (0, random.random(), self.state, [], 0))
+
+        while pq:
+            current_score, _, current_state, current_path, num_steps = heapq.heappop(pq)
+            current_score = -current_score
+            current_agent_pos = current_state.position[agent_id]
+            x_current = current_agent_pos.x
+            y_current = current_agent_pos.y
+
+            if num_steps > 50:
+                continue
+
+            if current_state.win:
+                if current_score > self.topScore:
+                    self.path = current_path
+                    self.topScore = current_score
+                continue
+
+            if visited[y_current][x_current] >= current_score:
+                continue
+
+            visited[y_current][x_current] = current_score
+
+            for action in list(Action):
+                next_state = step(current_state, action)
+                next_agent_pos = next_state.position[agent_id]
+                x_next = next_agent_pos.x
+                y_next = next_agent_pos.y
+
+                # Boundary check to prevent index errors
+                if not (0 <= x_next < self.level.width and 0 <= y_next < self.level.height):
+                    continue
+
+                heuristic_value = self.heuristicTable[y_next][x_next]
+                if heuristic_value == float('-inf'):
+                    continue
+
+                new_score = next_state.score + heuristic_value
+                new_path = current_path + [action]
+
+                heapq.heappush(pq, (-new_score, random.random(), next_state, new_path, num_steps + 1))
+
+        print("Chosen Path:", self.path)
+        return self.path.pop(0)
+
+        
+
+    def __init__(self):
+        """Initialize your agent.
+
+        Put all one‑time setup here (e.g., loading a decoded cipher mapping,
+        hardcoded ML model weights, precomputing heuristic tables). Keep it fast
+        and memory‑light to respect platform limits.
+        """
+        pass
+        
+
+    def step(self, state: Level | Observation) -> Action:
+        """Return the next action given the current environment state.
+
+        Parameters
+        ----------
+        state : Level | Observation
+            - If a Level instance (Tasks 1 & 2): you have direct, structured
+              access to grid, entities, objective message, score, etc.
+            - If a Observation dict (Task 3 and Capstone): contains 'image' (H×W×4 RGBA uint8)
+              plus 'info' sub‑dictionary (agent stats, partial config, message).
+              You likely need to parse the image into an internal representation.
+
+        Returns
+        -------
+        Action
+            A valid action from the Action enum. Must always return a member;
+            never return None. If your planner cannot produce an action in time,
+            prefer a safe fallback (often Action.WAIT) while you recover.
+        """
+        if (state.__class__ == Level):
+            self.level = state
+            self.state = to_state(state)
+            self. width = state.width
+            self.height = state.height
+            self.num_cores = len(self.state.core) + 1
+            return self.stepenvironment()
+        else:
+            print("Observation")
+            return random.choice(list(Action))
