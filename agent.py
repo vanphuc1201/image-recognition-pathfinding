@@ -44,6 +44,7 @@ from collections import deque
 
 import heapq
 import random
+import sys
 
 
 class Agent:
@@ -78,11 +79,11 @@ class Agent:
     """
     isCaculate = False
     fullHealthHeuristicTable = None
-    fullHealthHeuristicTableWithKey = None
+    twoHealthHeuristicTable = None
     core_positions = []
     path = []
     stepCount = 0
-    topScore = float('-inf')
+    topScore = -sys.maxsize
     width = 0
     height = 0
     num_cores = 0
@@ -91,9 +92,16 @@ class Agent:
     state = None
     x_exit = 0
     y_exit = 0
+    x_key = 0
+    y_key = 0
+    x_door = 0
+    y_door = 0
+    hasKey = False
+    isCanOpenDoor = False
+    isOpenDoor = False
     
-    def buildHeuristicCore(self, numCore, x, y):
-        self.fullHealthHeuristicTable[0][numCore][y][x] = 0
+    def buildHeuristicCore(self, numCore, x, y, withKey):
+        self.fullHealthHeuristicTable[withKey][numCore][y][x] = 0
 
         pq = []
         heapq.heappush(pq, (0, (x, y)))
@@ -111,10 +119,10 @@ class Agent:
                 if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     continue
                 
-                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
                     continue
 
-                new_value = self.fullHealthHeuristicTable[0][numCore][y][x] - 3
+                new_value = self.fullHealthHeuristicTable[withKey][numCore][y][x] - 3
 
                 if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     new_value += 2
@@ -128,42 +136,109 @@ class Agent:
                 if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     new_value += 5
 
-                if self.fullHealthHeuristicTable[0][numCore][ny][nx] == float('-inf') or new_value > self.fullHealthHeuristicTable[0][numCore][ny][nx]:
-                    self.fullHealthHeuristicTable[0][numCore][ny][nx] = new_value
+                if self.fullHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.fullHealthHeuristicTable[withKey][numCore][ny][nx]:
+                    self.fullHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
+                    heapq.heappush(pq, (-new_value, (nx, ny)))
+
+    def buildtwoHeuristicCore(self, numCore, x, y, withKey):
+        self.twoHealthHeuristicTable[withKey][numCore][y][x] = 0
+
+        pq = []
+        heapq.heappush(pq, (0, (x, y)))
+
+        while pq:
+            current_value, (x, y) = heapq.heappop(pq)
+            current_value = -current_value
+
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nx, ny = x + dx, y + dy
+
+                if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                    continue
+
+                if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    continue
+                
+                if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
+                    continue
+
+                if 'spike' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
+                    continue
+
+                new_value = self.twoHealthHeuristicTable[withKey][numCore][y][x] - 3
+
+                if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 2
+                
+                if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                    new_value += 5
+
+                if self.twoHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.twoHealthHeuristicTable[withKey][numCore][ny][nx]:
+                    self.twoHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
                     heapq.heappush(pq, (-new_value, (nx, ny)))
 
     def buildHeuristic(self):
         self.fullHealthHeuristicTable = [
                                             [
                                                 [
-                                                    [float('-inf') for _ in range(self.width)]
+                                                    [-sys.maxsize for _ in range(self.width)]
                                                     for _ in range(self.height)
                                                 ]
-                                                for _ in range(self.num_cores + 1)
+                                                for _ in range(self.num_cores + 2)
                                             ]
                                             for _ in range(2)
                                         ]
-
-        self.buildHeuristicCore(0, self.x_exit, self.y_exit)
+        self.twoHealthHeuristicTable = [
+                                            [
+                                                [
+                                                    [-sys.maxsize for _ in range(self.width)]
+                                                    for _ in range(self.height)
+                                                ]
+                                                for _ in range(self.num_cores + 2)
+                                            ]
+                                            for _ in range(2)
+                                        ]
+        
+        if self.hasKey:
+            self.buildHeuristicCore(self.num_cores+1, self.x_key, self.y_key, 0)
+            self.buildHeuristicCore(0, self.x_exit, self.y_exit, 1)
+            self.buildtwoHeuristicCore(self.num_cores+1, self.x_key, self.y_key, 0)
+            self.buildtwoHeuristicCore(0, self.x_exit, self.y_exit, 1)
+            
+        self.buildHeuristicCore(0, self.x_exit, self.y_exit, 0)
+        self.buildtwoHeuristicCore(0, self.x_exit, self.y_exit, 0)
 
         count = 1
         for core_pos in self.core_positions:
             x_core, y_core = core_pos
-            self.buildHeuristicCore(count, x_core, y_core)
+            self.buildHeuristicCore(count, x_core, y_core, 0)
+            self.buildtwoHeuristicCore(count, x_core, y_core, 0)
+            if self.hasKey:
+                self.buildHeuristicCore(count, x_core, y_core, 1)
+                self.buildtwoHeuristicCore(count, x_core, y_core, 1)
             count += 1
 
-    def stepCore(self, numCore, x, y, agent_id, state):
+    def stepCore(self, numCore, x, y, agent_id, state, isOpenDoor):
         path_To_Core = []
-        topScore = float('-inf')
+        topScore = -sys.maxsize
         new_state = None
+        isOpenDoor = 1 if isOpenDoor else 0
 
-        visited = [[float('-inf') for _ in range(self.level.width)] for _ in range(self.level.height)]
+        visited = [[-sys.maxsize for _ in range(self.level.width)] for _ in range(self.level.height)]
         pq = []
         # (score, tie_breaker, state, path, num_steps)
         heapq.heappush(pq, (0, random.random(), state, [], 0))
 
         while pq:
             current_score, _, current_state, current_path, num_steps = heapq.heappop(pq)
+            if current_state.lose:
+                continue
             current_score = -current_score
             current_agent_pos = current_state.position[agent_id]
             x_current = current_agent_pos.x
@@ -173,35 +248,81 @@ class Agent:
                 continue
 
             #Check if reach core
-            if x_current == x and y_current == y:
+            if (x_current == x and y_current == y) or current_state.win:
                 if current_score > topScore:
                     path_To_Core = current_path
                     topScore = current_score
                     new_state = current_state
-                continue
+                break
 
             #Check if have gone with better score
-            if visited[y_current][x_current] >= current_score:
-                continue
+            #if visited[y_current][x_current] >= current_score:
+            #    continue
 
             visited[y_current][x_current] = current_score
 
             for action in list(Action):
+                """
+                if action == Action.PICK_UP:
+                    can_pickup = False
+                    for obj in from_state(current_state).objects_at((x_current, y_current)):
+                        if obj.appearance.name.value in ["coin", "shield", "key", "boots", "ghost", "core"]:
+                            can_pickup = True
+                            break
+                    if not can_pickup:
+                        continue
+                
+                if action == Action.USE_KEY:
+                    door_nearby = False
+                    # Check all adjacent cells for a locked door
+                    for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                        nx, ny = x_current + dx, y_current + dy
+                        if 0 <= nx < self.width and 0 <= ny < self.height:
+                            for obj in from_state(current_state).objects_at((nx, ny)):
+                                if obj.appearance.name.value == "door" and obj.locked is not None:
+                                    door_nearby = True
+                                    break
+                    
+                    if not (self.isCanOpenDoor and door_nearby):
+                        continue
+                """
+
                 next_state = step(current_state, action)
                 next_agent_pos = next_state.position[agent_id]
                 x_next = next_agent_pos.x
                 y_next = next_agent_pos.y
 
+                if next_state.lose:
+                    continue
+
                 # Boundary check to prevent index errors
                 if not (0 <= x_next < self.level.width and 0 <= y_next < self.level.height):
                     continue
+                
+                health_id = next(iter(next_state.health.keys()))
+                health = next_state.health[agent_id].health
+                if health > 2:
+                    heuristic_value = self.fullHealthHeuristicTable[isOpenDoor][numCore][y_next][x_next]
+                else:
+                    heuristic_value = self.twoHealthHeuristicTable[isOpenDoor][numCore][y_next][x_next]
 
-                heuristic_value = self.fullHealthHeuristicTable[0][numCore][y_next][x_next]
-                if heuristic_value == float('-inf'):
+                # If meet wall or door without key, skip
+                if heuristic_value == -sys.maxsize:
                     continue
+                
+                #if self.hasKey:
+                #    print(heuristic_value, x_next, y_next, isOpenDoor)
+
+                #valueIfOpen = 1
+                #for o in from_state(next_state).objects_at((self.x_door, self.y_door)):
+                #    if o.appearance.name.value == "door":
+                #        if o.locked is not None:
+                #            valueIfOpen = 0
 
                 new_score = next_state.score + heuristic_value
                 new_path = current_path + [action]
+
+                #print (action, next_state.score)
 
                 heapq.heappush(pq, (-new_score, random.random(), next_state, new_path, num_steps + 1))
         
@@ -209,6 +330,7 @@ class Agent:
         self.path.extend(path_To_Core)
         if numCore != 0:
             self.path.append(Action.PICK_UP)
+            new_state = step(new_state, Action.PICK_UP)
         return new_state
 
     #Give the next action based on the heuristic table
@@ -225,6 +347,13 @@ class Agent:
                     for o in objs:
                         if o.appearance.name.value == "core":
                             self.core_positions.append((x, y))
+                        if o.appearance.name.value == "key":
+                            self.x_key = x
+                            self.y_key = y
+                            self.hasKey = True
+                        if o.appearance.name.value == "door":
+                            self.x_door = x
+                            self.y_door = y
             self.num_cores = len(self.core_positions)
             exit_id, exit_obj = next(iter(self.state.exit.items()))
             exit_pos = self.state.position[exit_id]
@@ -238,35 +367,60 @@ class Agent:
             else:
                 return random.choice(list(Action))
 
-        print("Heuristic Table:")
-        for row in self.fullHealthHeuristicTable[0][0]:
-            print(row)
+        #print("Heuristic Table:")
+        #for row in self.fullHealthHeuristicTable[0][0]:
+        #    print(row)
 
         agent_id = next(iter(self.state.agent.keys()))
 
         visited_core = [False for _ in range(self.num_cores)]
         for i in range(self.num_cores):
-            coreToGo = (0, 0)
-            num_Core_To_Go = -1
-            maxHeu = float('-inf')
-
             current_agent_pos = self.state.position[agent_id]
             x_current = current_agent_pos.x
             y_current = current_agent_pos.y
+
+            if not self.isCanOpenDoor:
+                #Check if take key is better
+                heuWithoutKey = 0
+                heuWithKey = self.fullHealthHeuristicTable[0][self.num_cores+1][y_current][x_current]
+                for j in range(self.num_cores):
+                    if visited_core[j]:
+                        continue
+                    heuWithKey += self.fullHealthHeuristicTable[1][j][self.y_key][self.x_key]
+                    heuWithoutKey += self.fullHealthHeuristicTable[0][j][y_current][x_current]
+
+                if heuWithKey > heuWithoutKey:
+                    #Take key
+                    self.state = self.stepCore(self.num_cores+1, self.x_key, self.y_key, agent_id, self.state, 0)
+                    self.isCanOpenDoor = True
+
+            coreToGo = (0, 0)
+            num_Core_To_Go = -1
+            maxHeu = -sys.maxsize
 
             for j in range(self.num_cores):
                 if visited_core[j]:
                     continue
 
-                if (maxHeu == float('-inf') or self.fullHealthHeuristicTable[0][j+1][y_current][x_current] >= maxHeu):
+                if (maxHeu == -sys.maxsize or self.fullHealthHeuristicTable[0][j+1][y_current][x_current] >= maxHeu):
                     maxHeu = self.fullHealthHeuristicTable[0][j+1][y_current][x_current]
                     coreToGo = self.core_positions[j]
                     num_Core_To_Go = j + 1
 
             visited_core[num_Core_To_Go - 1] = True
-            self.state = self.stepCore(num_Core_To_Go, coreToGo[0], coreToGo[1], agent_id, self.state)
+            self.state = self.stepCore(num_Core_To_Go, coreToGo[0], coreToGo[1], agent_id, self.state, self.isCanOpenDoor)
 
-        last_State = self.stepCore(0, self.x_exit, self.y_exit, agent_id, self.state)
+        current_agent_pos = self.state.position[agent_id]
+        x_current = current_agent_pos.x
+        y_current = current_agent_pos.y
+        
+        if not self.isCanOpenDoor and self.hasKey:
+            if self.fullHealthHeuristicTable[0][self.num_cores+1][y_current][x_current] + self.fullHealthHeuristicTable[1][0][self.y_key][self.x_key] > self.fullHealthHeuristicTable[0][0][y_current][x_current]:
+                #Take key
+                self.state = self.stepCore(self.num_cores+1, self.x_key, self.y_key, agent_id, self.state, 0)
+                self.isCanOpenDoor = True
+
+        last_State = self.stepCore(0, self.x_exit, self.y_exit, agent_id, self.state, self.isCanOpenDoor)
 
         print("Chosen Path:", self.path)
         return self.path.pop(0)
