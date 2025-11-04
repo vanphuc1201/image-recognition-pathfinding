@@ -1,46 +1,13 @@
-ASSET_ROOT = "data/assets/"
-
-# Unified imports for Grid Universe tutorial (run this cell first)
-from typing import List, Tuple
-
 # Core API
 from grid_universe.levels.grid import Level
 from grid_universe.state import State
 from grid_universe.levels.convert import to_state, from_state
-from grid_universe.actions import Action
 from grid_universe.step import step
 
-# Factories
-from grid_universe.levels.factories import (
-    create_floor, create_agent, create_box, create_coin, create_exit, create_wall,
-    create_key, create_door, create_portal, create_core, create_hazard, create_monster,
-    create_phasing_effect, create_speed_effect, create_immunity_effect,
-)
-
-# Movement and objectives
-from grid_universe.moves import default_move_fn
-from grid_universe.objectives import (
-    exit_objective_fn, default_objective_fn, all_pushable_at_exit_objective_fn, all_unlocked_objective_fn,
-)
-
-# Components and enums
-from grid_universe.components.properties import Moving
-from grid_universe.components.properties.moving import MovingAxis
-from grid_universe.components.properties.appearance import AppearanceName
-from grid_universe.components.properties.pathfinding import PathfindingType
-
-# Rendering and display
-from grid_universe.renderer.texture import TextureRenderer
-from IPython.display import display
-
 # Default renderer used throughout the notebook unless overridden in a cell
-renderer = TextureRenderer(resolution=240, asset_root=ASSET_ROOT)
-renderer_large = TextureRenderer(resolution=480, asset_root=ASSET_ROOT)
 from grid_universe.gym_env import Observation, Action
-from grid_universe.actions import Action
+from grid_universe.actions import Action as GridAction
 from grid_universe.levels.grid import Level
-from grid_universe.state import State
-from collections import deque
 
 import heapq
 import random
@@ -77,11 +44,22 @@ class Agent:
     You may add __init__ parameters (with defaults) if needed for your own
     development, but the grader will instantiate Agent() with no arguments.
     """
+    ACTION_TO_INDEX = {
+        GridAction.UP: 0,
+        GridAction.DOWN: 1,
+        GridAction.LEFT: 2,
+        GridAction.RIGHT: 3,
+        GridAction.USE_KEY: 4,
+        GridAction.PICK_UP: 5,
+        GridAction.WAIT: 6,
+    }
+
     isCaculate = False
     fullHealthHeuristicTable = None
     twoHealthHeuristicTable = None
     core_positions = []
     path = []
+    portal = []
     stepCount = 0
     topScore = -sys.maxsize
     width = 0
@@ -96,7 +74,14 @@ class Agent:
     y_key = 0
     x_door = 0
     y_door = 0
+    x_ghost = 0
+    y_ghost = 0
+    x_shield = 0
+    y_shield = 0
+    hasShield = False
+    hasGhost = False
     hasKey = False
+    isTakeShield = False
     isCanOpenDoor = False
     isOpenDoor = False
     
@@ -138,7 +123,91 @@ class Agent:
 
                 if self.fullHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.fullHealthHeuristicTable[withKey][numCore][ny][nx]:
                     self.fullHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
-                    heapq.heappush(pq, (-new_value, (nx, ny)))
+                    if (nx, ny) in self.portal:
+                        for (x, y) in self.portal:
+                            self.fullHealthHeuristicTable[withKey][numCore][y][x] = new_value
+                            heapq.heappush(pq, (-new_value, (x, y)))
+                    else :
+                        heapq.heappush(pq, (-new_value, (nx, ny)))
+
+        if self.hasGhost:
+            px = 0
+            py = 0
+            for x in range (-5, 6):
+                for y in range (-5, 6):
+                    if (abs(x) + abs(y) > 5):
+                        continue
+                    
+                    nx = self.x_ghost+x
+                    ny = self.y_ghost+y
+
+                    if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                        continue
+
+                    value = self.fullHealthHeuristicTable[withKey][numCore][ny][nx]
+
+                    if value + (abs(x) + abs(y)) * -3 - 3 > self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost]:
+                        self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost] = value + (abs(x) + abs(y)) * -3 - 3
+                        px = x
+                        py = y
+            
+            dx = 1 if px > 0 else -1 if px < 0 else 0
+            dy = 1 if py > 0 else -1 if py < 0 else 0
+
+            # Start from ghost cell
+            base_value = self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost]
+
+            # Fill horizontal path
+            if dx != 0:
+                for i in range(1, abs(px) + 1):
+                    self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost + i * dx] = base_value + 3 * i
+
+            # Fill vertical path
+            if dy != 0:
+                start_value = self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost + px]
+                for j in range(1, abs(py) + 1):
+                    self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost + j * dy][self.x_ghost + px] = start_value + 3 * j
+
+            heapq.heappush(pq, (self.fullHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost], (self.x_ghost, self.y_ghost)))
+            
+            while pq:
+                current_value, (x, y) = heapq.heappop(pq)
+                current_value = -current_value
+
+                for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                    nx, ny = x + dx, y + dy
+
+                    if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                        continue
+
+                    if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        continue
+                    
+                    if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
+                        continue
+
+                    new_value = self.fullHealthHeuristicTable[withKey][numCore][y][x] - 3
+
+                    if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 2
+                    
+                    if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if self.fullHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.fullHealthHeuristicTable[withKey][numCore][ny][nx]:
+                        self.fullHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
+                        if (nx, ny) in self.portal:
+                            for (x, y) in self.portal:
+                                self.fullHealthHeuristicTable[withKey][numCore][y][x] = new_value
+                                heapq.heappush(pq, (-new_value, (x, y)))
+                        else :
+                            heapq.heappush(pq, (-new_value, (nx, ny)))
 
     def buildtwoHeuristicCore(self, numCore, x, y, withKey):
         self.twoHealthHeuristicTable[withKey][numCore][y][x] = 0
@@ -181,7 +250,95 @@ class Agent:
 
                 if self.twoHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.twoHealthHeuristicTable[withKey][numCore][ny][nx]:
                     self.twoHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
-                    heapq.heappush(pq, (-new_value, (nx, ny)))
+                    if (nx, ny) in self.portal:
+                        for (x, y) in self.portal:
+                            self.twoHealthHeuristicTable[withKey][numCore][y][x] = new_value
+                            heapq.heappush(pq, (-new_value, (x, y)))
+                    else :
+                        heapq.heappush(pq, (-new_value, (nx, ny)))
+
+        if self.hasGhost:
+            px = 0
+            py = 0
+            for x in range (-5, 6):
+                for y in range (-5, 6):
+                    if (abs(x) + abs(y) > 5):
+                        continue
+                    
+                    nx = self.x_ghost+x
+                    ny = self.y_ghost+y
+
+                    if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                        continue
+
+                    value = self.twoHealthHeuristicTable[withKey][numCore][ny][nx]
+
+                    if value + (abs(x) + abs(y)) * -3 - 3 > self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost]:
+                        self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost] = value + (abs(x) + abs(y)) * -3 - 3
+                        px = x
+                        py = y
+            
+            dx = 1 if px > 0 else -1 if px < 0 else 0
+            dy = 1 if py > 0 else -1 if py < 0 else 0
+
+            # Start from ghost cell
+            base_value = self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost]
+
+            # Fill horizontal path
+            if dx != 0:
+                for i in range(1, abs(px) + 1):
+                    self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost + i * dx] = base_value + 3 * i
+
+            # Fill vertical path
+            if dy != 0:
+                start_value = self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost + px]
+                for j in range(1, abs(py) + 1):
+                    self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost + j * dy][self.x_ghost + px] = start_value + 3 * j
+
+            heapq.heappush(pq, (self.twoHealthHeuristicTable[withKey][numCore][self.y_ghost][self.x_ghost], (self.x_ghost, self.y_ghost)))
+            
+            while pq:
+                current_value, (x, y) = heapq.heappop(pq)
+                current_value = -current_value
+
+                for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                    nx, ny = x + dx, y + dy
+
+                    if nx < 0 or nx >= self.width or ny < 0 or ny >= self.height:
+                        continue
+
+                    if 'wall' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        continue
+                    
+                    if 'door' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
+                        continue
+
+                    if 'spike' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))] and withKey == 0:
+                        continue
+
+                    new_value = self.twoHealthHeuristicTable[withKey][numCore][y][x] - 3
+
+                    if 'coin' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 2
+                    
+                    if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
+                        new_value += 5
+
+                    if self.twoHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.twoHealthHeuristicTable[withKey][numCore][ny][nx]:
+                        self.twoHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
+                        if (nx, ny) in self.portal:
+                            for (x, y) in self.portal:
+                                self.twoHealthHeuristicTable[withKey][numCore][y][x] = new_value
+                                heapq.heappush(pq, (-new_value, (x, y)))
+                        else :
+                            heapq.heappush(pq, (-new_value, (nx, ny)))
+
 
     def buildHeuristic(self):
         self.fullHealthHeuristicTable = [
@@ -190,7 +347,7 @@ class Agent:
                                                     [-sys.maxsize for _ in range(self.width)]
                                                     for _ in range(self.height)
                                                 ]
-                                                for _ in range(self.num_cores + 2)
+                                                for _ in range(self.num_cores + 3)
                                             ]
                                             for _ in range(2)
                                         ]
@@ -200,7 +357,7 @@ class Agent:
                                                     [-sys.maxsize for _ in range(self.width)]
                                                     for _ in range(self.height)
                                                 ]
-                                                for _ in range(self.num_cores + 2)
+                                                for _ in range(self.num_cores + 3)
                                             ]
                                             for _ in range(2)
                                         ]
@@ -210,6 +367,12 @@ class Agent:
             self.buildHeuristicCore(0, self.x_exit, self.y_exit, 1)
             self.buildtwoHeuristicCore(self.num_cores+1, self.x_key, self.y_key, 0)
             self.buildtwoHeuristicCore(0, self.x_exit, self.y_exit, 1)
+
+        if self.hasShield:
+            self.buildHeuristicCore(self.num_cores+2, self.x_shield, self.y_shield, 0)
+            self.buildHeuristicCore(self.num_cores+2, self.x_shield, self.y_shield, 1)
+            self.buildtwoHeuristicCore(self.num_cores+2, self.x_shield, self.y_shield, 0)
+            self.buildtwoHeuristicCore(self.num_cores+2, self.x_shield, self.y_shield, 1)
             
         self.buildHeuristicCore(0, self.x_exit, self.y_exit, 0)
         self.buildtwoHeuristicCore(0, self.x_exit, self.y_exit, 0)
@@ -261,9 +424,9 @@ class Agent:
 
             visited[y_current][x_current] = current_score
 
-            for action in list(Action):
-                """
-                if action == Action.PICK_UP:
+            for action in list(GridAction):
+            
+                if action == GridAction.PICK_UP:
                     can_pickup = False
                     for obj in from_state(current_state).objects_at((x_current, y_current)):
                         if obj.appearance.name.value in ["coin", "shield", "key", "boots", "ghost", "core"]:
@@ -272,7 +435,7 @@ class Agent:
                     if not can_pickup:
                         continue
                 
-                if action == Action.USE_KEY:
+                if action == GridAction.USE_KEY:
                     door_nearby = False
                     # Check all adjacent cells for a locked door
                     for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
@@ -285,8 +448,7 @@ class Agent:
                     
                     if not (self.isCanOpenDoor and door_nearby):
                         continue
-                """
-
+                
                 next_state = step(current_state, action)
                 next_agent_pos = next_state.position[agent_id]
                 x_next = next_agent_pos.x
@@ -301,10 +463,23 @@ class Agent:
                 
                 health_id = next(iter(next_state.health.keys()))
                 health = next_state.health[agent_id].health
-                if health > 2:
+
+                agentHasShield = False
+                for effect_id in next_state.status[agent_id].effect_ids:
+                    appearance = next_state.appearance[effect_id]
+                    if appearance.name.name == "SHIELD":
+                        agentHasShield = True
+
+                #Check which value is true
+                if health > 2 or agentHasShield:
                     heuristic_value = self.fullHealthHeuristicTable[isOpenDoor][numCore][y_next][x_next]
                 else:
                     heuristic_value = self.twoHealthHeuristicTable[isOpenDoor][numCore][y_next][x_next]
+                    if self.hasShield and not self.isTakeShield and numCore != self.num_cores+2:
+                        if self.fullHealthHeuristicTable[isOpenDoor][self.num_cores+2][y_next][x_next] + self.fullHealthHeuristicTable[isOpenDoor][numCore][y_next][x_next] > heuristic_value:
+                            self.state = self.stepCore(self.num_cores+2, self.x_shield, self.y_shield, agent_id, self.state, isOpenDoor)
+                            self.isTakeShield = True
+                            return self.stepCore(numCore, x, y, agent_id, self.state, isOpenDoor) 
 
                 # If meet wall or door without key, skip
                 if heuristic_value == -sys.maxsize:
@@ -329,28 +504,39 @@ class Agent:
         self.total_num_steps += len(path_To_Core)
         self.path.extend(path_To_Core)
         if numCore != 0:
-            self.path.append(Action.PICK_UP)
-            new_state = step(new_state, Action.PICK_UP)
+            self.path.append(GridAction.PICK_UP)
+            new_state = step(new_state, GridAction.PICK_UP)
         return new_state
 
     #Give the next action based on the heuristic table
-    def stepenvironment(self, level) -> Action:
+    def stepenvironment(self, level) -> GridAction:
         if not self.isCaculate:
             self.level = level
             self.state = to_state(level)
             self. width = level.width
             self.height = level.height
             self.core_positions = []
+            self.portal = []
             for y in range(level.height):
                 for x in range(level.width):
                     objs = level.objects_at((x, y))
                     for o in objs:
+                        if o.appearance.name.value == "portal":
+                            self.portal.append((x, y))
                         if o.appearance.name.value == "core":
                             self.core_positions.append((x, y))
                         if o.appearance.name.value == "key":
                             self.x_key = x
                             self.y_key = y
                             self.hasKey = True
+                        if o.appearance.name.value == "ghost":
+                            self.x_ghost = x
+                            self.y_ghost = y
+                            self.hasGhost = True
+                        if o.appearance.name.value == "shield":
+                            self.x_shield = x
+                            self.y_shield = y
+                            self.hasShield = True
                         if o.appearance.name.value == "door":
                             self.x_door = x
                             self.y_door = y
@@ -358,17 +544,16 @@ class Agent:
             exit_id, exit_obj = next(iter(self.state.exit.items()))
             exit_pos = self.state.position[exit_id]
             self.x_exit, self.y_exit = exit_pos.x, exit_pos.y
-            print(self.core_positions)
             self.buildHeuristic()
             self.isCaculate = True
         else:
             if len(self.path) > 0:
                 return self.path.pop(0)
             else:
-                return random.choice(list(Action))
+                return random.choice(list(GridAction))
 
         #print("Heuristic Table:")
-        #for row in self.fullHealthHeuristicTable[0][0]:
+        #for row in self.fullHealthHeuristicTable[0][self.num_cores+2]:
         #    print(row)
 
         agent_id = next(iter(self.state.agent.keys()))
@@ -422,7 +607,7 @@ class Agent:
 
         last_State = self.stepCore(0, self.x_exit, self.y_exit, agent_id, self.state, self.isCanOpenDoor)
 
-        print("Chosen Path:", self.path)
+        #print("Chosen Path:", self.path)
         return self.path.pop(0)
 
         
@@ -457,7 +642,6 @@ class Agent:
             prefer a safe fallback (often Action.WAIT) while you recover.
         """
         if (state.__class__ == Level):
-            return self.stepenvironment(state)
+            return self.ACTION_TO_INDEX[self.stepenvironment(state)]
         else:
-            print("Observation")
             return random.choice(list(Action))
