@@ -115,12 +115,6 @@ class Agent:
                 if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     new_value += 5
 
-                if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    new_value += 5
-
-                if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    new_value += 5
-
                 if self.fullHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.fullHealthHeuristicTable[withKey][numCore][ny][nx]:
                     self.fullHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
                     if (nx, ny) in self.portal:
@@ -194,12 +188,6 @@ class Agent:
                     if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                         new_value += 5
 
-                    if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                        new_value += 5
-
-                    if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                        new_value += 5
-
                     if self.fullHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.fullHealthHeuristicTable[withKey][numCore][ny][nx]:
                         self.fullHealthHeuristicTable[withKey][numCore][ny][nx] = new_value
                         if (nx, ny) in self.portal:
@@ -240,12 +228,6 @@ class Agent:
                     new_value += 2
                 
                 if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    new_value += 5
-
-                if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                    new_value += 5
-
-                if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                     new_value += 5
 
                 if self.twoHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.twoHealthHeuristicTable[withKey][numCore][ny][nx]:
@@ -322,12 +304,6 @@ class Agent:
                         new_value += 2
                     
                     if 'boots' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                        new_value += 5
-
-                    if 'shield' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
-                        new_value += 5
-
-                    if 'ghost' in [o.appearance.name.value for o in self.level.objects_at((nx, ny))]:
                         new_value += 5
 
                     if self.twoHealthHeuristicTable[withKey][numCore][ny][nx] == -sys.maxsize or new_value > self.twoHealthHeuristicTable[withKey][numCore][ny][nx]:
@@ -495,7 +471,7 @@ class Agent:
                 #            valueIfOpen = 0
 
                 new_score = next_state.score + heuristic_value
-                new_path = current_path + [action]
+                new_path = current_path + [self.ACTION_TO_INDEX[action]]
 
                 #print (action, next_state.score)
 
@@ -504,12 +480,12 @@ class Agent:
         self.total_num_steps += len(path_To_Core)
         self.path.extend(path_To_Core)
         if numCore != 0:
-            self.path.append(GridAction.PICK_UP)
+            self.path.append(5)
             new_state = step(new_state, GridAction.PICK_UP)
         return new_state
 
     #Give the next action based on the heuristic table
-    def stepenvironment(self, level) -> GridAction:
+    def stepenvironment(self, level) -> int:
         if not self.isCaculate:
             self.level = level
             self.state = to_state(level)
@@ -642,6 +618,6 @@ class Agent:
             prefer a safe fallback (often Action.WAIT) while you recover.
         """
         if (state.__class__ == Level):
-            return self.ACTION_TO_INDEX[self.stepenvironment(state)]
+            return self.stepenvironment(state)
         else:
             return random.choice(list(Action))
